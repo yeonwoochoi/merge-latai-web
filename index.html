@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <title>Unity Web Player | merge-latai</title>
+    <link rel="shortcut icon" href="TemplateData/favicon.ico">
+    <link rel="stylesheet" href="TemplateData/style.css">
+  <script>
+// [deploy_ghpages.ps1이 index.html에 넣는다] GitHub 파일 한도(100MiB) 때문에 나눈 빌드 파일(.part0, .part1…)을
+// Unity 로더가 원래 이름으로 요청하면 조각을 차례로 받아 하나로 이어 돌려준다.
+// 파일 이름이 내용 해시라 첫 조각이 그대로면 전체도 그대로다: HEAD·조건부 GET은 첫 조각에만 보낸다.
+(function () {
+  var splitFiles = {"6ed1769020ae7a4187792537a35f3515.data.unityweb":{"parts":2,"size":106176491}};
+  var originalFetch = window.fetch.bind(window);
+
+  window.fetch = function (input, init) {
+    var url = typeof input === "string" ? input : input.url;
+    var path = url.split("?")[0];
+    var info = splitFiles[path.split("/").pop()];
+    if (!info) {
+      return originalFetch(input, init);
+    }
+    if (init && init.method === "HEAD") {
+      return originalFetch(path + ".part0", init);
+    }
+    var firstInit = init && init.headers ? { headers: init.headers } : undefined;
+    return originalFetch(path + ".part0", firstInit).then(function (first) {
+      if (first.status === 304 || !first.ok) {
+        return first;
+      }
+      var index = 0;
+      var reader = first.body.getReader();
+      // pull 한 번에 반드시 한 덩어리를 넣거나 닫는다(아무것도 안 넣고 끝나면 스트림이 멈출 수 있음)
+      var pullChunk = function (controller) {
+        return reader.read().then(function (result) {
+          if (!result.done) {
+            controller.enqueue(result.value);
+            return;
+          }
+          index++;
+          if (index >= info.parts) {
+            controller.close();
+            return;
+          }
+          return originalFetch(path + ".part" + index).then(function (next) {
+            if (!next.ok) {
+              throw new Error("split part failed: " + path + ".part" + index + " " + next.status);
+            }
+            reader = next.body.getReader();
+            return pullChunk(controller);
+          });
+        });
+      };
+      var body = new ReadableStream({ pull: pullChunk });
+      var headers = new Headers({ "Content-Type": "application/octet-stream", "Content-Length": String(info.size) });
+      ["Last-Modified", "ETag"].forEach(function (key) {
+        var value = first.headers.get(key);
+        if (value) {
+          headers.set(key, value);
+        }
+      });
+      return new Response(body, { status: 200, headers: headers });
+    });
+  };
+})();
+
+</script>
+</head>
+  <body>
+    <div id="unity-container" class="unity-desktop">
+      <canvas id="unity-canvas" width=540 height=960 tabindex="-1"></canvas>
+      <div id="unity-loading-bar">
+        <div id="unity-logo"></div>
+        <div id="unity-progress-bar-empty">
+          <div id="unity-progress-bar-full"></div>
+        </div>
+      </div>
+      <div id="unity-warning"> </div>
+      <div id="unity-footer">
+        <div id="unity-logo-title-footer"></div>
+        <div id="unity-fullscreen-button"></div>
+        <div id="unity-build-title">merge-latai</div>
+      </div>
+    </div>
+    <script>
+      var canvas = document.querySelector("#unity-canvas");
+
+      // Shows a temporary message banner/ribbon for a few seconds, or
+      // a permanent error message on top of the canvas if type=='error'.
+      // If type=='warning', a yellow highlight color is used.
+      // Modify or remove this function to customize the visually presented
+      // way that non-critical warnings and error messages are presented to the
+      // user.
+      function unityShowBanner(msg, type) {
+        var warningBanner = document.querySelector("#unity-warning");
+        function updateBannerVisibility() {
+          warningBanner.style.display = warningBanner.children.length ? 'block' : 'none';
+        }
+        var div = document.createElement('div');
+        div.innerHTML = msg;
+        warningBanner.appendChild(div);
+        if (type == 'error') div.style = 'background: red; padding: 10px;';
+        else {
+          if (type == 'warning') div.style = 'background: yellow; padding: 10px;';
+          setTimeout(function() {
+            warningBanner.removeChild(div);
+            updateBannerVisibility();
+          }, 5000);
+        }
+        updateBannerVisibility();
+      }
+
+      var buildUrl = "Build";
+      var loaderUrl = buildUrl + "/afbe0f692749072624572eb7abfb88c6.loader.js";
+      var config = {
+        arguments: [],
+        dataUrl: buildUrl + "/6ed1769020ae7a4187792537a35f3515.data.unityweb",
+        frameworkUrl: buildUrl + "/e18cbc5d086017b9893d9bcfcab637d3.framework.js.unityweb",
+        codeUrl: buildUrl + "/0f2ceec1a7e935892532c81b3e78e337.wasm.unityweb",
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: "DefaultCompany",
+        productName: "merge-latai",
+        productVersion: "0.5.0",
+        showBanner: unityShowBanner,
+        // errorHandler: function(err, url, line) {
+        //    alert("error " + err + " occurred at line " + line);
+        //    // Return 'true' if you handled this error and don't want Unity
+        //    // to process it further, 'false' otherwise.
+        //    return true;
+        // },
+      };
+
+      // By default, Unity keeps WebGL canvas render target size matched with
+      // the DOM size of the canvas element (scaled by window.devicePixelRatio)
+      // Set this to false if you want to decouple this synchronization from
+      // happening inside the engine, and you would instead like to size up
+      // the canvas DOM size and WebGL render target sizes yourself.
+      // config.matchWebGLToCanvasSize = false;
+
+      // persistentDataPath(세이브 save.json)에 쓴 파일을 IndexedDB에 자동으로 기록한다.
+      // 이게 꺼져 있으면 파일은 메모리에만 있다가 탭을 닫으면 사라져, 접속할 때마다 처음부터 시작한다
+      // (Unity가 수동으로 동기화해 주는 건 PlayerPrefs.Save뿐이다).
+      config.autoSyncPersistentDataPath = true;
+
+      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+        // Mobile device style: fill the whole browser client area with the game canvas:
+
+        var meta = document.createElement('meta');
+        meta.name = 'viewport';
+        meta.content = 'width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes';
+        document.getElementsByTagName('head')[0].appendChild(meta);
+        document.querySelector("#unity-container").className = "unity-mobile";
+        canvas.className = "unity-mobile";
+
+        // To lower canvas resolution on mobile devices to gain some
+        // performance, uncomment the following line:
+        // config.devicePixelRatio = 1;
+
+
+      } else {
+        // Desktop style: Render the game canvas in a window that can be maximized to fullscreen:
+        canvas.style.width = "540px";
+        canvas.style.height = "960px";
+      }
+
+      document.querySelector("#unity-loading-bar").style.display = "block";
+
+      // [dev 전용] 새 빌드가 배포되면 이 기기에 남은 옛 데이터를 전부 지우고 시작한다.
+      // 새 배포면 빌드 파일 캐시를 지운다. 옛 캐시가 새 빌드와 섞여 실행이 깨지는 기기가 있어서다.
+      // 세이브(/idbfs: save.json, PlayerPrefs)는 지우지 않는다. 세이브를 버릴지는 게임(SaveService)이
+      // 앱 메이저 버전을 보고 정한다. CIBuild가 -env dev일 때만 CLEAR_CACHE_ON_UPDATE를 "true"로 채운다.
+      var clearCacheOnUpdate = "true" === "true";
+      var buildVersionKey = "mergeLatai.buildVersion"; // 이 기기가 마지막으로 실행한 빌드 버전
+
+      // 빌드 폴더의 version.txt(CIBuild가 매 빌드마다 씀). 캐시를 거치지 않고 항상 서버에서 읽는다.
+      function getBuildVersion() {
+        return fetch("version.txt?t=" + Date.now(), { cache: "no-store" })
+          .then((response) => response.ok ? response.text() : "")
+          .then((text) => text.trim())
+          .catch(() => "");
+      }
+
+      // 다른 탭이 DB를 열고 있으면(blocked) 삭제가 그 탭이 닫힐 때까지 미뤄진다. 기다리지 않고 진행한다.
+      function deleteDatabase(name) {
+        return new Promise((resolve) => {
+          try {
+            var request = indexedDB.deleteDatabase(name);
+            request.onsuccess = request.onerror = request.onblocked = () => resolve();
+          } catch (e) {
+            resolve();
+          }
+        });
+      }
+
+      // UnityCache = 빌드 데이터·번들 캐시. /idbfs(세이브·PlayerPrefs)는 건드리지 않는다
+      function clearStoredData() {
+        var tasks = [deleteDatabase("UnityCache")];
+        if (window.caches) {
+          tasks.push(caches.keys().then((keys) => Promise.all(keys.map((key) => caches.delete(key)))).catch(() => {}));
+        }
+        return Promise.all(tasks);
+      }
+
+      // 버전이 다르거나(새 배포) 처음 보는 기기면 지운다. version.txt를 못 읽으면 아무것도 지우지 않는다.
+      function checkBuildVersion() {
+        if (!clearCacheOnUpdate) return Promise.resolve();
+        return getBuildVersion().then((version) => {
+          if (!version) return;
+          var lastVersion = null;
+          try { lastVersion = localStorage.getItem(buildVersionKey); } catch (e) {}
+          if (lastVersion === version) return;
+          console.log("[BuildVersion] " + lastVersion + " -> " + version + ", 빌드 캐시를 지웁니다.");
+          return clearStoredData().then(() => {
+            try { localStorage.setItem(buildVersionKey, version); } catch (e) {}
+          });
+        });
+      }
+
+      var script = document.createElement("script");
+      script.src = loaderUrl;
+      script.onload = () => {
+        createUnityInstance(canvas, config, (progress) => {
+          document.querySelector("#unity-progress-bar-full").style.width = 100 * progress + "%";
+              }).then((unityInstance) => {
+                document.querySelector("#unity-loading-bar").style.display = "none";
+                document.querySelector("#unity-fullscreen-button").onclick = () => {
+                  unityInstance.SetFullscreen(1);
+                };
+
+              }).catch((message) => {
+                alert(message);
+              });
+            };
+
+      // 버전 확인(dev면 필요 시 삭제)이 끝난 뒤에 Unity 로더를 붙인다. 지우기 전에 Unity가 옛 데이터를 열면 안 된다.
+      checkBuildVersion().then(() => document.body.appendChild(script));
+
+    </script>
+  </body>
+</html>
